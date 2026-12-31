@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>House Split</title>
+<style>
+:root{color-scheme:light;--bg:#eef4f7;--card:#fff;--ink:#14303d;--line:#c5d6de;--accent:#0b6e8f;--on:#fff;--pos:#1d7a46;--neg:#b3362b}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e1d26;--card:#172c37;--ink:#e6f0f4;--line:#31505f;--accent:#6cc5e0;--on:#06212b;--pos:#6fd69a;--neg:#ff958a}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:520px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+section{background:var(--card);padding:16px;margin:12px 0;border-radius:10px}
+h1{margin:8px 0}h2{font-size:1.1rem;margin:0 0 8px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;width:100%;margin:4px 0}
+button{background:var(--accent);color:var(--on);border:0;cursor:pointer}
+button.small{width:auto;padding:4px 10px}
+label.who{display:inline-block;margin:4px 12px 4px 0}label.who input{width:auto;margin-right:4px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--line);padding:6px 0}
+.pos{color:var(--pos)}.neg{color:var(--neg)}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>House Split</h1>
+
+<section id="login">
+  <h2>House password</h2>
+  <input id="password" type="password" autocomplete="current-password">
+  <button id="loginBtn">Enter</button>
+</section>
+
+<main id="app" hidden>
+  <section><h2>Balances</h2><div id="balances"></div></section>
+  <section><h2>Settle up</h2><div id="settle"></div></section>
+  <section>
+    <h2>New expense</h2>
+    <input id="desc" placeholder="Groceries">
+    <input id="amount" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="Amount ($)">
+    <label>Paid by <select id="paidBy"></select></label>
+    <div>Split between:</div><div id="who"></div>
+    <button id="addBtn">Add expense</button>
+  </section>
+  <section><h2>History</h2><div id="history"></div></section>
+  <section>
+    <h2>Roommates</h2>
+    <input id="newName" placeholder="Name">
+    <button id="memberBtn">Add roommate</button>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// 1. PASTE YOUR PROJECT DATA HERE
+const SUPABASE_URL = 'https://xtfaeerhzztkihrqbokn.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_YJul1Z7XcIAN4ok7v08Tuw_QX_dIdxf' ;
+const HOUSE_EMAIL  = 'house@example.com';
+
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+const money = c => '$' + (c / 100).toFixed(2);
+let members = [], expenses = [];
+const nameOf = id => members.find(m => m.id === id)?.name ?? '?';
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function row(text, extra) {
+  const r = el('div', '', 'row');
+  r.append(el('span', text), extra);
+  return r;
+}
+function button(text, fn) {
+  const b = el('button', text, 'small');
+  b.onclick = fn;
+  return b;
+}
+
+// Balance = what you paid minus your share (in cents)
+function balances() {
+  const bal = Object.fromEntries(members.map(m => [m.id, 0]));
+  for (const x of expenses) {
+    const n = x.participants.length;
+    const share = Math.floor(x.amount_cents / n);
+    const extra = x.amount_cents % n;   // leftover cents
+    bal[x.paid_by] += x.amount_cents;
+    x.participants.forEach((id, i) => bal[id] -= share + (i < extra ? 1 : 0));
+  }
+  return bal;
+}
+
+// Biggest debtor pays biggest creditor until everyone is at zero
+function settlements(bal) {
+  const list = Object.entries(bal).map(([id, v]) => ({ id: Number(id), v }));
+  const result = [];
+  while (list.length) {
+    list.sort((a, b) => a.v - b.v);
+    const debtor = list[0], creditor = list[list.length - 1];
+    const amount = Math.min(-debtor.v, creditor.v);
+    if (amount <= 0) break;
+    result.push({ from: debtor.id, to: creditor.id, amount });
+    debtor.v += amount;
+    creditor.v -= amount;
+  }
+  return result;
+}
+
+function render() {
+  const bal = balances();
+  $('balances').replaceChildren(...members.map(m =>
+    row(m.name, el('strong', (bal[m.id] < 0 ? '-' : '+') + money(Math.abs(bal[m.id])), bal[m.id] < 0 ? 'neg' : 'pos'))));
+
+  const todo = settlements(bal);
+  $('settle').replaceChildren(...(todo.length ? todo.map(s =>
+    row(`${nameOf(s.from)} pays ${nameOf(s.to)} ${money(s.amount)}`, button('Mark paid', () => {
+      if (confirm('Confirm this payment?'))
+        save({ description: 'Payment', amount_cents: s.amount, paid_by: s.from, participants: [s.to], is_payment: true });
+    }))) : [el('p', 'All settled.')]));
+
+  $('history').replaceChildren(...(expenses.length ? expenses.map(x =>
+    row(`${x.description}: ${money(x.amount_cents)} (${nameOf(x.paid_by)} → ${x.participants.map(nameOf).join(', ')})`,
+      button('Delete', async () => {
+        if (!confirm('Delete this entry?')) return;
+        check(await db.from('expenses').delete().eq('id', x.id));
+        load();
+      }))) : [el('p', 'No expenses yet.')]));
+
+  $('paidBy').replaceChildren(...members.map(m => new Option(m.name, m.id)));
+  $('who').replaceChildren(...members.map(m => {
+    const l = el('label', '', 'who'), c = document.createElement('input');
+    c.type = 'checkbox'; c.value = m.id; c.checked = true;
+    l.append(c, m.name);
+    return l;
+  }));
+}
+
+function check({ error }) {
+  if (error) alert(error.message);
+  return !error;
+}
+async function load() {
+  const m = await db.from('members').select('*').order('name');
+  const x = await db.from('expenses').select('*').order('created_at', { ascending: false });
+  if (!check(m) || !check(x)) return;
+  members = m.data; expenses = x.data;
+  render();
+}
+async function save(expense) {
+  const ok = check(await db.from('expenses').insert(expense));
+  if (ok) await load();
+  return ok;
+}
+function showApp() {
+  $('login').hidden = true;
+  $('app').hidden = false;
+  load();
+}
+
+$('loginBtn').onclick = async () => {
+  if (check(await db.auth.signInWithPassword({ email: HOUSE_EMAIL, password: $('password').value }))) showApp();
+};
+$('memberBtn').onclick = async () => {
+  const name = $('newName').value.trim();
+  if (name && check(await db.from('members').insert({ name }))) { $('newName').value = ''; load(); }
+};
+$('addBtn').onclick = async () => {
+  const description = $('desc').value.trim();
+  const amount_cents = Math.round(Number($('amount').value) * 100);
+  const participants = [...document.querySelectorAll('#who input:checked')].map(c => Number(c.value));
+  if (!description || !(amount_cents > 0) || !participants.length)
+    return alert('Fill in description, amount and at least one person.');
+  $('addBtn').disabled = true;
+  if (await save({ description, amount_cents, paid_by: Number($('paidBy').value), participants })) {
+    $('desc').value = ''; $('amount').value = '';
+  }
+  $('addBtn').disabled = false;
+};
+
+db.auth.getSession().then(({ data }) => { if (data.session) showApp(); });
+</script>
+</body>
+</html>
