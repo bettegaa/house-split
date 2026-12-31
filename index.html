@@ -18,13 +18,14 @@ label.who{display:inline-block;margin:4px 12px 4px 0}label.who input{width:auto;
 .row{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--line);padding:6px 0}
 .pos{color:var(--pos)}.neg{color:var(--neg)}
 [hidden]{display:none}
+body:not(.is-admin) .admin, body:not(.is-admin) button.small{display:none}
 </style>
 </head>
 <body>
 <h1>House Split</h1>
 
 <section id="login">
-  <h2>House password</h2>
+  <h2>Password</h2>
   <input id="password" type="password" autocomplete="current-password">
   <button id="loginBtn">Enter</button>
 </section>
@@ -41,19 +42,22 @@ label.who{display:inline-block;margin:4px 12px 4px 0}label.who input{width:auto;
     <button id="addBtn">Add expense</button>
   </section>
   <section><h2>History</h2><div id="history"></div></section>
-  <section>
+  <section class="admin">
     <h2>Roommates</h2>
     <input id="newName" placeholder="Name">
     <button id="memberBtn">Add roommate</button>
   </section>
+  <button id="logoutBtn">Log out</button>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 // 1. PASTE YOUR PROJECT DATA HERE
 const SUPABASE_URL = 'https://xtfaeerhzztkihrqbokn.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_YJul1Z7XcIAN4ok7v08Tuw_QX_dIdxf' ;
-const HOUSE_EMAIL  = 'house@example.com';
+const SUPABASE_KEY = 'sb_publishable_YJul1Z7XcIAN4ok7v08Tuw_QX_dIdxf';
+const HOUSE_EMAIL  = 'house@example.com';   // view only
+const ADMIN_EMAIL  = 'admin@example.com';   // can change data
+let isAdmin = false;
 
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
@@ -152,15 +156,21 @@ async function save(expense) {
   if (ok) await load();
   return ok;
 }
-function showApp() {
+function showApp(user) {
+  isAdmin = user.email === ADMIN_EMAIL;
+  document.body.classList.toggle('is-admin', isAdmin);
   $('login').hidden = true;
   $('app').hidden = false;
   load();
 }
 
 $('loginBtn').onclick = async () => {
-  if (check(await db.auth.signInWithPassword({ email: HOUSE_EMAIL, password: $('password').value }))) showApp();
+  const password = $('password').value;
+  let res = await db.auth.signInWithPassword({ email: HOUSE_EMAIL, password });
+  if (res.error) res = await db.auth.signInWithPassword({ email: ADMIN_EMAIL, password });
+  if (check(res)) showApp(res.data.user);
 };
+$('logoutBtn').onclick = async () => { await db.auth.signOut(); location.reload(); };
 $('memberBtn').onclick = async () => {
   const name = $('newName').value.trim();
   if (name && check(await db.from('members').insert({ name }))) { $('newName').value = ''; load(); }
@@ -178,7 +188,7 @@ $('addBtn').onclick = async () => {
   $('addBtn').disabled = false;
 };
 
-db.auth.getSession().then(({ data }) => { if (data.session) showApp(); });
+db.auth.getSession().then(({ data }) => { if (data.session) showApp(data.session.user); });
 </script>
 </body>
 </html>
